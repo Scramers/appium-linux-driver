@@ -36,6 +36,7 @@ export async function findElOrEls(
 ): Promise<any> {
   const {atspi, appRef} = this.requireApp();
   const contextRef = context ? this.elements.resolve(util.unwrapElement(context)) : null;
+  const deadline = Date.now() + (Number(this.implicitWaitMs) || 0);
   let search: () => Promise<ObjectRef[]>;
   try {
     const lookUp = atspi.prepareLookup(strategy, selector, {first: !mult, onWarning: (m) => this.log.debug(m)});
@@ -47,13 +48,16 @@ export async function findElOrEls(
 
   let matches: ObjectRef[];
   try {
-    matches = await search();
-    const deadline = Date.now() + (Number(this.implicitWaitMs) || 0);
+    // Always search once, even with a zero timeout. The first traversal counts toward the wait.
     // Errors of a polling round (stale context, bus failure) must surface, so no waitForCondition here
-    while (matches.length === 0 && Date.now() < deadline) {
-      await sleep(Math.min(POLL_INTERVAL_MS, deadline - Date.now()));
+    do {
       matches = await search();
-    }
+      const remaining = deadline - Date.now();
+      if (matches.length > 0 || remaining <= 0) {
+        break;
+      }
+      await sleep(Math.min(POLL_INTERVAL_MS, remaining));
+    } while (Date.now() < deadline);
   } catch (e) {
     throw translateLookupError(e);
   }

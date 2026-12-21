@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 
 import {errors} from 'appium/driver.js';
 
@@ -69,6 +70,37 @@ describe('findElOrEls', () => {
     await assert.rejects(async () => await driver.findElOrEls('-linux predicate string', 'x ~ y', false));
     await assert.rejects(async () => await driver.findElOrEls('xpath', '//[', false));
     assert.ok(Date.now() - started < 1000);
+  });
+
+  it('counts the first tree traversal toward the implicit wait', async (t) => {
+    const driver = createDriver();
+    driver.implicitWaitMs = 100;
+    t.mock.timers.enable({apis: ['Date']});
+    const search = t.mock.fn(async () => {
+      t.mock.timers.tick(200);
+      return [];
+    });
+    driver.requireApp().atspi.prepareLookup = () => search;
+
+    assert.deepEqual(await driver.findElOrEls('id', 'missing', true), []);
+    assert.equal(search.mock.callCount(), 1);
+  });
+
+  it('retries while there is time left but not after the polling sleep reaches the deadline', async (t) => {
+    const driver = createDriver();
+    driver.implicitWaitMs = 500;
+    t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+    const search = t.mock.fn(async () => []);
+    driver.requireApp().atspi.prepareLookup = () => search;
+
+    const result = driver.findElOrEls('id', 'missing', true);
+    await setImmediate();
+    t.mock.timers.tick(300);
+    await setImmediate();
+    t.mock.timers.tick(200);
+
+    assert.deepEqual(await result, []);
+    assert.equal(search.mock.callCount(), 2);
   });
 
   it('reports a missing element as such, not as an invalid selector', async () => {
