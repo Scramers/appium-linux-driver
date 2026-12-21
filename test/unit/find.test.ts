@@ -3,6 +3,7 @@ import {describe, it} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 
 import {errors} from 'appium/driver.js';
+import {util} from 'appium/support.js';
 import {ConditionUnmetError, withTimeout} from 'asyncbox';
 
 import {AtspiSession} from '../../lib/atspi/session.js';
@@ -89,23 +90,31 @@ describe('findElOrEls', () => {
     assert.equal(search.mock.callCount(), 1);
   });
 
-  it('retries while there is time left but not after the polling sleep reaches the deadline', async (t) => {
-    const driver = createDriver();
-    driver.implicitWaitMs = 500;
-    t.mock.timers.enable({apis: ['Date', 'setTimeout']});
-    t.mock.method(performance, 'now', () => Date.now());
-    const search = t.mock.fn(async () => []);
-    driver.requireApp().atspi.prepareLookup = () => search;
+  for (const {waitMs, appearsAt, ticks, mult} of [
+    {waitMs: 250, appearsAt: 100, ticks: [250], mult: false},
+    {waitMs: 500, appearsAt: 400, ticks: [300, 200], mult: true},
+  ]) {
+    it(`finds an element that appears during the last sleep of a ${waitMs} ms wait`, async (t) => {
+      const driver = createDriver();
+      driver.implicitWaitMs = waitMs;
+      t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+      t.mock.method(performance, 'now', () => Date.now());
+      const late = createRef('/late');
+      const search = t.mock.fn(async () => (Date.now() >= appearsAt ? [late] : []));
+      driver.requireApp().atspi.prepareLookup = () => search;
 
-    const result = driver.findElOrEls('id', 'missing', true);
-    await setImmediate();
-    t.mock.timers.tick(300);
-    await setImmediate();
-    t.mock.timers.tick(200);
+      const result = driver.findElOrEls('id', 'late', mult);
+      for (const tick of ticks) {
+        await setImmediate();
+        t.mock.timers.tick(tick);
+      }
 
-    assert.deepEqual(await result, []);
-    assert.equal(search.mock.callCount(), 2);
-  });
+      const found = await result;
+      const expected = util.wrapElement(driver.elements.register(late));
+      assert.deepEqual(found, mult ? [expected] : expected);
+      assert.equal(search.mock.callCount(), ticks.length + 1);
+    });
+  }
 
   it('propagates a timeout raised by the lookup itself', async () => {
     const driver = createDriver();

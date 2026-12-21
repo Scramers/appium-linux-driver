@@ -1,6 +1,6 @@
 import {errors} from 'appium/driver.js';
 import {util} from 'appium/support.js';
-import {waitForCondition} from 'asyncbox';
+import {ConditionUnmetError, waitForCondition} from 'asyncbox';
 
 import {ElementGoneError} from '../atspi/index.js';
 import type {ObjectRef} from '../atspi/index.js';
@@ -8,7 +8,6 @@ import type {LinuxDriver} from '../driver.js';
 import {InvalidLocatorError} from '../locators/index.js';
 
 const POLL_INTERVAL_MS = 300;
-const IMPLICIT_WAIT_EXPIRED = new Error('Implicit wait expired');
 
 declare module '../driver.js' {
   interface LinuxDriver {
@@ -46,26 +45,17 @@ export async function findElOrEls(
     throw translateLookupError(e);
   }
 
-  const waitMs = Number(this.implicitWaitMs) || 0;
-  const deadline = performance.now() + waitMs;
-  let firstAttempt = true;
+  const waitExpired = new ConditionUnmetError();
   let matches: ObjectRef[] = [];
   try {
-    await waitForCondition(
-      async () => {
-        // asyncbox checks again after its last sleep. Always search once, but skip overdue retries.
-        if (!firstAttempt && performance.now() >= deadline) {
-          throw IMPLICIT_WAIT_EXPIRED;
-        }
-        firstAttempt = false;
-        matches = await search();
-        return matches.length > 0;
-      },
-      {waitMs, intervalMs: POLL_INTERVAL_MS, error: IMPLICIT_WAIT_EXPIRED},
-    );
+    await waitForCondition(async () => (matches = await search()).length > 0, {
+      waitMs: Number(this.implicitWaitMs) || 0,
+      intervalMs: POLL_INTERVAL_MS,
+      error: waitExpired,
+    });
   } catch (e) {
-    // A timeout from the lookup itself must still surface.
-    if (e !== IMPLICIT_WAIT_EXPIRED) {
+    // A ConditionUnmetError from the lookup itself must still surface.
+    if (e !== waitExpired) {
       throw translateLookupError(e);
     }
   }
