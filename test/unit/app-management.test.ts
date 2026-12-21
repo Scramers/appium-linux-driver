@@ -6,6 +6,7 @@ import path from 'node:path';
 import {describe, it} from 'node:test';
 
 import {errors} from 'appium/driver.js';
+import {waitForCondition, withTimeout} from 'asyncbox';
 
 import {AppManager, isApplicationRunning, readAppTarget, readLaunchOptions} from '../../lib/atspi/index.js';
 import type {AppInfo} from '../../lib/atspi/index.js';
@@ -457,12 +458,11 @@ describe('creating a session', () => {
 
 describe('naming an app', () => {
   it('does not wait for a process that is not running when activating it', async () => {
-    const started = Date.now();
-    await assert.rejects(
+    const rejected = assert.rejects(
       async () => await createSession().driver.linuxActivateApp(undefined, PID),
       /No application with the process 4242 is on the AT-SPI bus/,
     );
-    assert.ok(Date.now() - started < 1000);
+    await withTimeout(rejected, 1000);
   });
 
   it('lists the applications without what the driver keeps for itself', async () => {
@@ -714,10 +714,7 @@ describe('apps that leave their launcher', {skip: !LINUX}, () => {
 });
 
 async function waitFor(condition: () => boolean, timeoutMs = 5000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition() && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await waitForCondition(condition, {waitMs: timeoutMs, intervalMs: 50});
 }
 
 function existsPid(pid: number): boolean {

@@ -3,7 +3,7 @@ import {describe, it} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 
 import {errors} from 'appium/driver.js';
-import {ConditionUnmetError} from 'asyncbox';
+import {ConditionUnmetError, withTimeout} from 'asyncbox';
 
 import {AtspiSession} from '../../lib/atspi/session.js';
 import {LinuxDriver} from '../../lib/driver.js';
@@ -67,10 +67,11 @@ describe('findElOrEls', () => {
   it('does not wait for the implicit timeout before reporting an invalid locator', async () => {
     const driver = createDriver();
     driver.implicitWaitMs = 5000;
-    const started = Date.now();
-    await assert.rejects(async () => await driver.findElOrEls('-linux predicate string', 'x ~ y', false));
-    await assert.rejects(async () => await driver.findElOrEls('xpath', '//[', false));
-    assert.ok(Date.now() - started < 1000);
+    const rejected = Promise.all([
+      assert.rejects(async () => await driver.findElOrEls('-linux predicate string', 'x ~ y', false)),
+      assert.rejects(async () => await driver.findElOrEls('xpath', '//[', false)),
+    ]);
+    await withTimeout(rejected, 1000);
   });
 
   it('counts the first tree traversal toward the implicit wait', async (t) => {

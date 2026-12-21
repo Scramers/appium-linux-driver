@@ -100,6 +100,7 @@ export async function linuxLaunchApp(
  * @param appPath - The executable of the app. Without it and `processId`, the application under test
  * @param processId - A running process of the app
  * @returns The handles of the windows of the app
+ * @throws {errors.NoSuchWindowError} If the app has no window, or the one to activate is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session cannot activate windows
  */
 export async function linuxActivateApp(
@@ -211,7 +212,7 @@ async function resolveApp(
 /** The handles of the windows of the app; none if they cannot be read, as when the app is going away */
 async function readHandles(driver: LinuxDriver, info: AppInfo): Promise<string[]> {
   try {
-    return (await driver.requireSession().listWindows(info.ref)).map((w) => w.handle);
+    return (await driver.listOpenWindows(info.ref)).map((w) => w.handle);
   } catch (e) {
     driver.log.debug(`Cannot list the windows of the application: ${(e as Error).message}`);
     return [];
@@ -220,7 +221,7 @@ async function readHandles(driver: LinuxDriver, info: AppInfo): Promise<string[]
 
 /** The windows of the app, with what the compositor knows of them added where it tells and the windows can be told apart */
 async function readWindows(driver: LinuxDriver, info: AppInfo): Promise<AppWindow[]> {
-  const windows: AppWindow[] = (await driver.requireSession().listWindows(info.ref)).map((w) => ({
+  const windows: AppWindow[] = (await driver.listOpenWindows(info.ref)).map((w) => ({
     handle: w.handle,
     name: w.name,
     active: w.active,

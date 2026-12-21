@@ -6,6 +6,7 @@ import vm from 'node:vm';
 
 import type {BiDiEvent} from '@appium/types';
 import {errors} from 'appium/driver.js';
+import {ConditionUnmetError, waitForCondition, withTimeout} from 'asyncbox';
 
 import type {LinuxDriver} from '../../lib/driver.js';
 import {ScreenStreamer, StreamUnavailableError} from '../../lib/helper/index.js';
@@ -47,11 +48,7 @@ function setup(subscribed = true): Setup {
 }
 
 async function waitFor(condition: () => boolean, what: string, timeoutMs = 3000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await waitForCondition(condition, {waitMs: timeoutMs, intervalMs: 5, error: `timed out waiting for ${what}`});
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -262,11 +259,12 @@ describe('linux: startMediaStream', () => {
     // Sixty pictures of half a megabyte are 30 MB, which a stream that keeps them until it ends would hold.
     // The backing stores are freed after the collection, so collect until the memory settles.
     const limit = 10 * 1024 * 1024;
-    let held = collect() - before;
-    for (let i = 0; i < 20 && held >= limit; i++) {
-      await pause(100);
-      held = collect() - before;
-    }
+    let held = 0;
+    await waitForCondition(() => (held = collect() - before) < limit, {waitMs: 2000, intervalMs: 100}).catch((e) => {
+      if (!ConditionUnmetError.is(e)) {
+        throw e;
+      }
+    });
     assert.ok(held < limit, `${Math.round(held / 1024 / 1024)} MB of pictures are still held`);
   });
 
@@ -304,9 +302,7 @@ describe('linux: startMediaStream', () => {
       helper: {screenshotJpeg: async () => await hung},
     });
     await pause(80); // the loop is waiting for a picture that does not come
-    const begun = Date.now();
-    await driver.streams.stopAll();
-    assert.ok(Date.now() - begun < 500, 'the stop waited for the picture');
+    await withTimeout(driver.streams.stopAll(), 500, 'the stop waited for the picture');
     assert.equal(filterEvents('ended').length, 1);
     release(createFakeJpeg());
   });

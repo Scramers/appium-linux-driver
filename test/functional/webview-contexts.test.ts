@@ -3,6 +3,7 @@ import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
+import {ConditionUnmetError, waitForCondition} from 'asyncbox';
 import {remote} from 'webdriverio';
 import type {Browser} from 'webdriverio';
 
@@ -45,12 +46,13 @@ describe('LinuxDriver - web view contexts', {timeout: TEST_TIMEOUT, skip}, () =>
     assert.equal(await driver.getContext(), 'NATIVE_APP');
 
     let contexts: string[] = [];
-    for (let i = 0; i < 40 && contexts.length < 2; i++) {
-      contexts = (await driver.getContexts()) as string[];
-      if (contexts.length < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
+    const browser = driver;
+    const hasWebView = async () => (contexts = (await browser.getContexts()) as string[]).length >= 2;
+    await waitForCondition(hasWebView, {waitMs: 20_000, intervalMs: 500}).catch((e) => {
+      if (!ConditionUnmetError.is(e)) {
+        throw e;
       }
-    }
+    });
     assert.equal(contexts[0], 'NATIVE_APP');
     assert.equal(contexts.length, 2, `no web view in ${JSON.stringify(contexts)}`);
     const details = (await driver.execute('linux: getContexts', {})) as {id: string; title?: string}[];

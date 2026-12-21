@@ -37,11 +37,20 @@ export async function findElOrEls(
 ): Promise<any> {
   const {atspi, appRef} = this.requireApp();
   const contextRef = context ? this.elements.resolve(util.unwrapElement(context)) : null;
-  const deadline = performance.now() + (Number(this.implicitWaitMs) || 0);
-  let matches: ObjectRef[] = [];
+  let search: () => Promise<ObjectRef[]>;
   try {
     const lookUp = atspi.prepareLookup(strategy, selector, {first: !mult, onWarning: (m) => this.log.debug(m)});
-    let firstAttempt = true;
+    search = async () =>
+      await this.withSearchWindow(async (window) => await lookUp({appRef, window, context: contextRef}));
+  } catch (e) {
+    throw translateLookupError(e);
+  }
+
+  const waitMs = Number(this.implicitWaitMs) || 0;
+  const deadline = performance.now() + waitMs;
+  let firstAttempt = true;
+  let matches: ObjectRef[] = [];
+  try {
     await waitForCondition(
       async () => {
         // asyncbox checks again after its last sleep. Always search once, but skip overdue retries.
@@ -49,10 +58,10 @@ export async function findElOrEls(
           throw IMPLICIT_WAIT_EXPIRED;
         }
         firstAttempt = false;
-        matches = await this.withSearchWindow(async (window) => await lookUp({appRef, window, context: contextRef}));
+        matches = await search();
         return matches.length > 0;
       },
-      {waitMs: Math.max(0, deadline - performance.now()), intervalMs: POLL_INTERVAL_MS, error: IMPLICIT_WAIT_EXPIRED},
+      {waitMs, intervalMs: POLL_INTERVAL_MS, error: IMPLICIT_WAIT_EXPIRED},
     );
   } catch (e) {
     // A timeout from the lookup itself must still surface.

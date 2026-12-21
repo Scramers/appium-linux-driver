@@ -1,5 +1,6 @@
 import type {Rect as W3CRect} from '@appium/types';
 import {errors} from 'appium/driver.js';
+import {ConditionUnmetError, waitForCondition} from 'asyncbox';
 
 import {CoordType, getRefKey, isGoneError} from '../atspi/index.js';
 import type {AppInfo, AtspiSession, ObjectRef, WindowInfo} from '../atspi/index.js';
@@ -17,6 +18,7 @@ declare module '../driver.js' {
     maximizeWindow(): Promise<W3CRect>;
     minimizeWindow(): Promise<W3CRect>;
     fullScreenWindow(): Promise<W3CRect>;
+    closeWindow(): Promise<string[]>;
     /** @internal */
     activateApplicationWindow(info: AppInfo): Promise<void>;
     /** @internal */
@@ -41,8 +43,12 @@ export async function getWindowHandle(this: LinuxDriver): Promise<string> {
 
 /** @returns The handles of all windows of the application; menus and other transient objects are not windows */
 export async function getWindowHandles(this: LinuxDriver): Promise<string[]> {
-  const {atspi, appRef} = this.requireApp();
-  return (await atspi.listWindows(appRef)).map((w) => w.handle);
+  const info = this.getApplication();
+  if (this.closedLastWindow && info && !this.isAppRunning(info)) {
+    return []; // it exited as `closeWindow` asked
+  }
+  const {appRef} = this.requireApp();
+  return (await this.listOpenWindows(appRef)).map((w) => w.handle);
 }
 
 /**
@@ -53,8 +59,8 @@ export async function getWindowHandles(this: LinuxDriver): Promise<string[]> {
  * @throws {errors.NoSuchWindowError} If there is no such window
  */
 export async function setWindow(this: LinuxDriver, handle: string): Promise<void> {
-  const {atspi, appRef} = this.requireApp();
-  const found = (await atspi.listWindows(appRef)).find((w) => w.handle === handle);
+  const {appRef} = this.requireApp();
+  const found = (await this.listOpenWindows(appRef)).find((w) => w.handle === handle);
   if (!found) {
     throw new errors.NoSuchWindowError(`No window with handle '${handle}'`);
   }
@@ -65,11 +71,16 @@ export async function setWindow(this: LinuxDriver, handle: string): Promise<void
  * The window with its decorations, where the compositor tells: KDE (KWin) and GNOME with the extension of the driver do, with the position on the screen.
  * Elsewhere the size is what the toolkit reports, and the position is only meaningful on X11: Wayland clients cannot
  * learn where their window is, so it reads (0, 0) there.
+ *
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  */
 export async function getWindowRect(this: LinuxDriver): Promise<W3CRect> {
   const window = await resolveCurrentWindow(this);
   // Reading worked without the compositor before, so whatever goes wrong with it falls back to the toolkit
   const located = await locateWindow(this, window).catch((e: Error) => {
+    if (e instanceof errors.NoSuchWindowError) {
+      throw e;
+    }
     if (!(e instanceof errors.UnsupportedOperationError)) {
       reportCompositorFailure(this, e);
     }
@@ -96,6 +107,7 @@ export async function getWindowRect(this: LinuxDriver): Promise<W3CRect> {
  * @param width - The new width; null keeps it
  * @param height - The new height; null keeps it
  * @returns The rect of the window after the change
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session cannot move windows
  * @throws {errors.InvalidArgumentError} If a value is not a whole number, or a size is below 1
  */
@@ -132,6 +144,7 @@ export async function setWindowRect(
 /**
  * Maximizes the current window, after it is brought out of the full screen or minimized state.
  *
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session cannot change windows
  */
 export async function maximizeWindow(this: LinuxDriver): Promise<W3CRect> {
@@ -141,6 +154,7 @@ export async function maximizeWindow(this: LinuxDriver): Promise<W3CRect> {
 /**
  * Minimizes the current window.
  *
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session cannot change windows
  */
 export async function minimizeWindow(this: LinuxDriver): Promise<W3CRect> {
@@ -150,6 +164,7 @@ export async function minimizeWindow(this: LinuxDriver): Promise<W3CRect> {
 /**
  * Makes the current window fill the screen, after it is brought out of the minimized state.
  *
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session cannot change windows
  */
 export async function fullScreenWindow(this: LinuxDriver): Promise<W3CRect> {
@@ -157,7 +172,49 @@ export async function fullScreenWindow(this: LinuxDriver): Promise<W3CRect> {
 }
 
 /**
+ * Closes the current window, as its close button does. The application may keep it, e.g. to ask about unsaved changes,
+ * and then it is still among the handles. The window stays the current one, so switch to another before going on.
+ *
+ * @returns The handles of the windows that remain; empty if the application has exited
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
+ * @throws {errors.UnsupportedOperationError} If the session cannot close windows
+ */
+export async function closeWindow(this: LinuxDriver): Promise<string[]> {
+  const window = await resolveCurrentWindow(this);
+  const located = await locateWindow(this, window);
+  const key = getRefKey(window.ref);
+  const {appRef} = this.requireApp();
+  const info = this.getApplication();
+  const closed = await this.helper.closeWindow(located.id);
+  // Also if it stays for now: the next command must not move on to another window when it goes later
+  this.currentWindowRef = window.ref;
+  this.closeRequests.set(key, closed);
+  let remaining: WindowInfo[] = [];
+  try {
+    // The toolkit drops a closed window from its tree some time after the compositor does
+    await waitForCondition(
+      async () => {
+        const windows = await this.listOpenWindows(appRef);
+        remaining = closed ? windows.filter((w) => getRefKey(w.ref) !== key) : windows;
+        return remaining.length === windows.length;
+      },
+      {waitMs: CLOSED_WINDOW_TIMEOUT_MS, intervalMs: CLOSED_WINDOW_POLL_MS},
+    );
+  } catch (e) {
+    if (isGoneError(e) || (info && !this.isAppRunning(info))) {
+      remaining = [];
+    } else if (!(e instanceof ConditionUnmetError)) {
+      // A toolkit that keeps listing the closed window is not an error: it is left out
+      throw e;
+    }
+  }
+  this.closedLastWindow = remaining.length === 0;
+  return remaining.map((w) => w.handle);
+}
+
+/**
  * @returns The window of the compositor that the current window of the application stands for
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the window cannot be told
  *   from the others of the application
  */
@@ -168,6 +225,7 @@ export async function getCompositorWindow(this: LinuxDriver): Promise<Compositor
 /**
  * @returns The screen position of the top-left corner of the content area of the current window, which is what
  *   AT-SPI coordinates of its elements start at
+ * @throws {errors.NoSuchWindowError} If there is no current window, or it is closed or hidden
  * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the window cannot be told
  *   from the others of the application
  */
@@ -180,6 +238,7 @@ export async function getWindowOrigin(this: LinuxDriver): Promise<{x: number; y:
  * @param elementId - An element of the application
  * @returns The screen position of the corner of the content area of the window that contains the element, which is
  *   not necessarily the current one
+ * @throws {errors.NoSuchWindowError} If the window of the element is closed or hidden
  * @throws {errors.StaleElementReferenceError} If the element no longer exists
  * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the element is in a menu or
  *   popup, which the compositor does not know as a window
@@ -218,15 +277,13 @@ export async function getElementCenterInWindow(this: LinuxDriver, elementId: str
  * @throws {errors.UnsupportedOperationError} If the session cannot activate windows: no compositor channel, a helper
  *   without it, a window that cannot be told from the others of the application, or a compositor that does not give
  *   the focus
- * @throws {errors.NoSuchWindowError} If the application has no window
+ * @throws {errors.NoSuchWindowError} If the application has no window, or the one to activate is closed or hidden
  */
 export async function activateApplicationWindow(this: LinuxDriver, info: AppInfo): Promise<void> {
   const atspi = this.requireSession();
-  const windows = await atspi.listWindows(info.ref);
+  const windows = await this.listOpenWindows(info.ref);
   const selected = this.getApplication()?.pid === info.pid ? this.currentWindowRef : null;
-  const window = selected
-    ? windows.find((w) => getRefKey(w.ref) === getRefKey(selected))
-    : (windows.find((w) => w.active) ?? windows[0]);
+  const window = selected ? windows.find((w) => getRefKey(w.ref) === getRefKey(selected)) : pickDefaultWindow(windows);
   if (!window) {
     throw new errors.NoSuchWindowError('The application has no window');
   }
@@ -236,6 +293,9 @@ export async function activateApplicationWindow(this: LinuxDriver, info: AppInfo
     throw new errors.UnsupportedOperationError('The compositor did not give the window the keyboard focus');
   }
 }
+
+const CLOSED_WINDOW_TIMEOUT_MS = 2000;
+const CLOSED_WINDOW_POLL_MS = 100;
 
 async function readElement<T>(
   driver: LinuxDriver,
@@ -259,7 +319,10 @@ async function changeWindow(driver: LinuxDriver, change: WindowChange): Promise<
 }
 
 /**
+ * The one way from a window of the application to that of the compositor, for every command that needs it.
+ *
  * @returns The window of the compositor that the AT-SPI window stands for
+ * @throws {errors.NoSuchWindowError} If the window is hidden or closed
  * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the window cannot be told
  *   from the others of the application
  */
@@ -274,6 +337,10 @@ async function locateWindowOf(
   atspi: AtspiSession,
   appPid: number | null,
 ): Promise<CompositorWindow> {
+  // A hidden window has no title of its own left, so another window of the compositor would be taken for it
+  if (window.hidden) {
+    throw new errors.NoSuchWindowError('The window is hidden');
+  }
   if (appPid === null) {
     throw new errors.UnsupportedOperationError('The process of the application is not known');
   }
@@ -290,22 +357,30 @@ async function locateWindowOf(
   if ('problem' in match) {
     throw new errors.UnsupportedOperationError(match.problem);
   }
+  // Likewise for one that the compositor dropped and the toolkit still shows
+  if (driver.closeRequests.get(getRefKey(window.ref)) && match.window.title !== window.name) {
+    throw new errors.NoSuchWindowError('The window was closed');
+  }
   return match.window;
 }
 
 const buildRect = ({frame: {x, y, width, height}}: CompositorWindow): W3CRect => ({x, y, width, height});
 
 async function resolveCurrentWindow(driver: LinuxDriver): Promise<WindowInfo> {
-  const {atspi, appRef} = driver.requireApp();
-  const windows = await atspi.listWindows(appRef);
+  const {appRef} = driver.requireApp();
+  const windows = await driver.listOpenWindows(appRef);
   const selected = driver.currentWindowRef;
-  const found = selected
-    ? windows.find((w) => getRefKey(w.ref) === getRefKey(selected))
-    : (windows.find((w) => w.active) ?? windows[0]);
+  const found = selected ? windows.find((w) => getRefKey(w.ref) === getRefKey(selected)) : pickDefaultWindow(windows);
   if (!found) {
     throw new errors.NoSuchWindowError(selected ? 'The current window was closed' : 'The application has no window');
   }
   return found;
+}
+
+/** @returns The active window, else the first one; a hidden one only if there is no other */
+function pickDefaultWindow(windows: WindowInfo[]): WindowInfo | undefined {
+  const shown = windows.filter((w) => !w.hidden);
+  return shown.find((w) => w.active) ?? shown[0] ?? windows[0];
 }
 
 /** Drivers that have logged a failure of the compositor channel; the next ones are only logged for debugging */

@@ -1,3 +1,21 @@
+## [1.3.2](https://github.com/appium/appium-linux-driver/compare/v1.3.1...v1.3.2) (2026-12-21)
+
+### Bug Fixes
+
+* refuse window commands for a hidden window ([#56](https://github.com/appium/appium-linux-driver/issues/56)) ([703729c](https://github.com/appium/appium-linux-driver/commit/703729c5b18fdb8eb753a6e6e1ce7f9b44484fbe))
+
+## [1.3.1](https://github.com/appium/appium-linux-driver/compare/v1.3.0...v1.3.1) (2026-12-21)
+
+### Bug Fixes
+
+* measure intervals with the monotonic clock, wait with asyncbox utils ([#55](https://github.com/appium/appium-linux-driver/issues/55)) ([de02543](https://github.com/appium/appium-linux-driver/commit/de02543d966645d76d5b0cec4b2546dabee553af))
+
+## [1.3.0](https://github.com/appium/appium-linux-driver/compare/v1.2.0...v1.3.0) (2026-12-21)
+
+### Features
+
+* add closeWindow ([#54](https://github.com/appium/appium-linux-driver/issues/54)) ([d1d64a4](https://github.com/appium/appium-linux-driver/commit/d1d64a49f5aa1fb58d926b214aa26af4cef46006))
+
 ## [1.2.0](https://github.com/appium/appium-linux-driver/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 ### Features
