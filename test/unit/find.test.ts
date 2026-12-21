@@ -3,6 +3,7 @@ import {describe, it} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 
 import {errors} from 'appium/driver.js';
+import {ConditionUnmetError} from 'asyncbox';
 
 import {AtspiSession} from '../../lib/atspi/session.js';
 import {LinuxDriver} from '../../lib/driver.js';
@@ -76,6 +77,7 @@ describe('findElOrEls', () => {
     const driver = createDriver();
     driver.implicitWaitMs = 100;
     t.mock.timers.enable({apis: ['Date']});
+    t.mock.method(performance, 'now', () => Date.now());
     const search = t.mock.fn(async () => {
       t.mock.timers.tick(200);
       return [];
@@ -90,6 +92,7 @@ describe('findElOrEls', () => {
     const driver = createDriver();
     driver.implicitWaitMs = 500;
     t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+    t.mock.method(performance, 'now', () => Date.now());
     const search = t.mock.fn(async () => []);
     driver.requireApp().atspi.prepareLookup = () => search;
 
@@ -101,6 +104,16 @@ describe('findElOrEls', () => {
 
     assert.deepEqual(await result, []);
     assert.equal(search.mock.callCount(), 2);
+  });
+
+  it('propagates a timeout raised by the lookup itself', async () => {
+    const driver = createDriver();
+    const failure = new ConditionUnmetError('D-Bus lookup timed out');
+    driver.requireApp().atspi.prepareLookup = () => async () => {
+      throw failure;
+    };
+
+    await assert.rejects(driver.findElOrEls('id', 'missing', true), (e) => e === failure);
   });
 
   it('reports a missing element as such, not as an invalid selector', async () => {

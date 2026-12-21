@@ -1,6 +1,6 @@
 import {errors} from 'appium/driver.js';
 import {util} from 'appium/support.js';
-import {sleep} from 'asyncbox';
+import {waitForCondition} from 'asyncbox';
 
 import {ElementGoneError} from '../atspi/index.js';
 import type {ObjectRef} from '../atspi/index.js';
@@ -8,6 +8,7 @@ import type {LinuxDriver} from '../driver.js';
 import {InvalidLocatorError} from '../locators/index.js';
 
 const POLL_INTERVAL_MS = 300;
+const IMPLICIT_WAIT_EXPIRED = new Error('Implicit wait expired');
 
 declare module '../driver.js' {
   interface LinuxDriver {
@@ -36,30 +37,28 @@ export async function findElOrEls(
 ): Promise<any> {
   const {atspi, appRef} = this.requireApp();
   const contextRef = context ? this.elements.resolve(util.unwrapElement(context)) : null;
-  const deadline = Date.now() + (Number(this.implicitWaitMs) || 0);
-  let search: () => Promise<ObjectRef[]>;
+  const deadline = performance.now() + (Number(this.implicitWaitMs) || 0);
+  let matches: ObjectRef[] = [];
   try {
     const lookUp = atspi.prepareLookup(strategy, selector, {first: !mult, onWarning: (m) => this.log.debug(m)});
-    search = async () =>
-      await this.withSearchWindow(async (window) => await lookUp({appRef, window, context: contextRef}));
+    let firstAttempt = true;
+    await waitForCondition(
+      async () => {
+        // asyncbox checks again after its last sleep. Always search once, but skip overdue retries.
+        if (!firstAttempt && performance.now() >= deadline) {
+          throw IMPLICIT_WAIT_EXPIRED;
+        }
+        firstAttempt = false;
+        matches = await this.withSearchWindow(async (window) => await lookUp({appRef, window, context: contextRef}));
+        return matches.length > 0;
+      },
+      {waitMs: Math.max(0, deadline - performance.now()), intervalMs: POLL_INTERVAL_MS, error: IMPLICIT_WAIT_EXPIRED},
+    );
   } catch (e) {
-    throw translateLookupError(e);
-  }
-
-  let matches: ObjectRef[];
-  try {
-    // Always search once, even with a zero timeout. The first traversal counts toward the wait.
-    // Errors of a polling round (stale context, bus failure) must surface, so no waitForCondition here
-    do {
-      matches = await search();
-      const remaining = deadline - Date.now();
-      if (matches.length > 0 || remaining <= 0) {
-        break;
-      }
-      await sleep(Math.min(POLL_INTERVAL_MS, remaining));
-    } while (Date.now() < deadline);
-  } catch (e) {
-    throw translateLookupError(e);
+    // A timeout from the lookup itself must still surface.
+    if (e !== IMPLICIT_WAIT_EXPIRED) {
+      throw translateLookupError(e);
+    }
   }
   const wrap = (ref: ObjectRef) => util.wrapElement(this.elements.register(ref));
   if (mult) {
